@@ -64,7 +64,10 @@ compares everything they do: output, exit status, syslog, the mount table, what 
 got back, and the system calls on the mount point.
 
 When you fix a difference or change behavior, add cases that cover it, including error
-paths and malformed input.
+paths and malformed input. `tools/mutate.py --jobs 4 crates/fuse/src/...` checks that
+the tests notice small changes to the code you touched (it caches C's outcomes, since
+only the port changes); a surviving mutant is either a missing test or a change that
+can't be observed.
 
 ## Code conventions
 

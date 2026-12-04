@@ -9,4 +9,39 @@ Severity: **high** means a local user can mount, unmount or pass options they
 shouldn't; **medium** means it's surprising and user-visible; **low** means it's
 cosmetic or hard to hit.
 
-None yet: the port starts with phase 1.
+None found so far is high.
+
+## fusermount3: options and the command line
+
+| Severity | Quirk | Where | Test |
+|---|---|---|---|
+| low | `allow_root` passes the `user_allow_other` check and is then refused as an unknown option ("unknown option 'allow_root'", exit 1), for root too and with `user_allow_other` set. libfuse handles `allow_root` itself, so it never sends it. | `Fm::do_mount` | `opt_allow_root_*` |
+| low | Options that don't fit in a page are refused with "mount options too long" and `EINVAL`, which the retry for kernels without `group_id` also catches: the message is printed twice, then "mount failed: Invalid argument". | `Fm::do_mount` | `opt_too_long_*` |
+| low | An `fsname` that starts with `-` mounts, but skips the `/run/mount/utab` (or `/etc/mtab`) record, with a debug-level message that goes to stderr: "option-like mount argument, skipping mtab update". | `mount_util::add_mount` | `opt_fsname_dash_*` |
+| low | A backslash at the end of `fsname=` or `subtype=` is kept (`fsname=a\` gives `a\`). | `get_string_opt` | `opt_fsname_escapes_*` |
+| low | `-h` prints the usage to stdout and exits 1. | `usage` | `cli_help_*` |
+
+## fusermount3: the socket (`_FUSE_COMMFD`)
+
+| Severity | Quirk | Where | Test |
+|---|---|---|---|
+| low | The descriptor number is parsed with `strtol()`: leading blanks and a `+` are accepted, and the `long` is then passed to functions that take an `int`, so `4294967299` is descriptor 3. Messages show the `long`. | `main` | `commfd_leading_space_*`, `commfd_plus_sign_*`, `commfd_truncated_to_int_*` |
+| low | With `--auto-unmount` (or `auto_unmount`), a socket on descriptor 0, 1 or 2 makes the program exit 1 without a message, after mounting. | `close_inherited_fds` | `auto_only_commfd_low` |
+| low | If the other end is gone before the descriptor is sent, `sendmsg()` raises SIGPIPE, which kills the program (status 141 to its parent), and the mount stays behind: the clean-up after a failed send is never reached. | `main` | `commfd_peer_closed_*` |
+
+## fusermount3: /etc/fuse.conf
+
+| Severity | Quirk | Where | Test |
+|---|---|---|---|
+| low | `mount_max` is parsed with `sscanf(line, "mount_max = %i")`: the blanks are optional, hex and octal are accepted, and anything after the number is ignored (`mount_max = 0junk` is 0). | `Fm::parse_line` | `conf_mount_max_*` |
+| low | A NUL byte in a line hides the rest of the line, and the line then counts as one without a newline: it isn't parsed, the following text is taken as its continuation, and "missing newline at end of file" may be reported. (For a line that *starts* with a NUL, C reads the byte before its buffer; the port takes that as not a newline.) | `Fm::read_conf` | `conf_nul` |
+| low | `mount_max` counts every `fuse` mount in the mount namespace (all users', `fuseblk` not included), with `listmount()`; only if that fails does it count the `fuse` and `fuse.*` entries of `/etc/mtab`. | `Fm::count_fuse_fs` | `conf_mount_max_*` |
+
+## fusermount3: unmounting and /etc/mtab
+
+| Severity | Quirk | Where | Test |
+|---|---|---|---|
+| low | When `/etc/mtab` is a file, a user's mount is found by `user=<name>` only as the *last* option of its entry, and only at the first `user=` in it (fusermount writes it last, so its own entries match). | `Fm::may_unmount` | `mtab_user_entry_*` |
+| low | Root's `-u` unmounts anything, FUSE or not. | `main` | `umount_root_tmpfs` |
+| low | When `/etc/mtab` is a file, a failure to open or lock `/etc/mtab.fuselock` is reported and the unmount goes ahead without the lock. | `Fm::unmount_fuse` | `mtab_lock_unwritable` |
+| low | If `setuid()` fails in the child forked to run `/bin/mount` or `/bin/umount`, the child returns into the caller's code and carries on as if it were the parent. (It runs with an effective uid of 0, so it can't fail in practice.) | `mount_util::run_helper` | |

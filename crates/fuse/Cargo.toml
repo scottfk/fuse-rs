@@ -1,0 +1,25 @@
+[package]
+name = "fuse"
+description = "Drop-in Rust port of libfuse 3's mount helpers, fusermount3 and mount.fuse3"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "fuse"
+path = "src/lib.rs"
+
+[[bin]]
+name = "fusermount3"
+path = "src/bin/fusermount3.rs"
+
+[dependencies]
+libc.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+libc.workspace = true

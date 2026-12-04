@@ -29,9 +29,13 @@ point), so it is the part of libfuse where memory safety matters most.
 
 ## Status
 
-Just started (2026-12-04): this PR has the project docs and the reference build. The plan
-and its status live in the [roadmap](#roadmap) below, which is updated as each step
-lands.
+Phase 1 is done (2026-12-04): all of `fusermount3`. Mounting and unmounting as root
+and as a user, `/etc/fuse.conf`, every mount option, the checks on the mount point,
+descriptor passing over `_FUSE_COMMFD`, `auto_unmount` and `--auto-unmount`, and
+`/etc/mtab` and `/run/mount/utab` bookkeeping. It matches C in about 300 differential
+cases, system calls included, and real libfuse file systems mount, serve and unmount
+through it. `mount.fuse3` is next. The plan and its status live in the
+[roadmap](#roadmap) below, which is updated as each step lands.
 
 The reference is the `fuse-3.18.3` release tarball (Gentoo applies no source patches to
 it), built as `sys-fs/fuse-3.18.3` builds it
@@ -45,39 +49,56 @@ exactly the same symbols as the installed ones.
 
 Upstream's code in scope is about 2,300 lines: `util/fusermount.c` with the parts of
 `lib/mount_util.c`, `lib/util.c` and `lib/fuse_log.c` it's built with, and
-`util/mount.fuse.c`. The plan is one crate with two binaries:
+`util/mount.fuse.c`. One crate, with a binary per program:
 
 | Path | What |
 |---|---|
 | `crates/fuse/src/bin/fusermount3.rs` | `util/fusermount.c` |
-| `crates/fuse/src/bin/mount_fuse3.rs` | `util/mount.fuse.c` |
-| `crates/fuse/src/lib/` | `lib/mount_util.c`, `lib/util.c`, `lib/fuse_log.c`, and what the two programs share |
-| `crates/fuse/src/sys.rs` | every call into C: mount and the new mount API, `setfsuid`, descriptor passing |
-| `crates/fuse/tests/` | differential tests and the harness |
-| `contrib/gentoo/` | packaging |
-| `tools/` | the reference build |
+| `crates/fuse/src/mount_util.rs` | `lib/mount_util.c`: the `/bin/mount` and `/bin/umount` bookkeeping, resolving the mount point, `fuseblk` support |
+| `crates/fuse/src/util.rs` | `lib/util.c`'s `libfuse_strtol()` |
+| `crates/fuse/src/out.rs` | messages, written through glibc's `stdout` and `stderr` (`fuse_log()` here only ever prints to stderr) |
+| `crates/fuse/src/sys.rs` | every call into C: glibc's own functions where C calls them (`getopt_long`, `getmntent`, `realpath`, `sscanf`, `fgets`...), mounting, `listmount`/`statmount`, `setfsuid`, descriptor passing |
+| `crates/fuse/tests/` | differential tests, the harness, and its helpers (`tools/fusedrv.c` stands in for libfuse; `tools/runas.c`) |
+| `contrib/gentoo/` | packaging (phase 4) |
+| `tools/` | the reference build, and `mutate.py` |
+
+The programs start as C's do: `#![no_main]` with a C `main()`, without the Rust
+runtime's start-up, which would ignore SIGPIPE (passed on to `/bin/mount`, and changing
+what happens when the socket's other end is gone) and reopen closed standard
+descriptors (changing the `fd=` the kernel gets).
 
 ## Testing
 
-As in shadow-rs, each case runs the C build and then the port in a private user, mount
-and pid namespace, with the programs installed setuid where the case says and run as
-root or as other users. FUSE mounts work in a user namespace (Linux 4.18 and later), so
-the cases make real mounts: the reference's example file systems (`hello`,
-`passthrough`) mount through `fusermount3` as they would on a real system, and the
-comparison covers stdout, stderr, the exit status, syslog, the mount table afterward,
-`/etc/mtab` where it's a file, what the file system process got back over
-`_FUSE_COMMFD`, and the system calls that touch the mount point (strace, for runs that
-aren't setuid).
+As in shadow-rs, each case runs the C build and then the port in a private user,
+mount, pid, network, UTS and IPC namespace, with the programs installed setuid where the
+case says and run as root or as other users. FUSE mounts work in a user namespace (Linux
+4.18 and later), so the cases make real mounts:
+
+- Most run the program through `tests/tools/fusedrv.c`, which does what libfuse does
+  (a socket pair, `_FUSE_COMMFD`, receiving the descriptor) and reports what came back.
+- The `libfuse` cases run the reference's example file systems (`hello`,
+  `passthrough`) as a user. libfuse runs `/usr/bin/fusermount3` itself, and the program
+  under test is bound there, so they mount, serve, unmount, and with `auto_unmount`
+  clean up after a killed file system, as on a real system.
+
+Compared: the exit status, stdout, stderr, what came back over the socket, the mounts
+that appeared or went away, `/etc/mtab` (when it's a file), `/etc/mtab.fuselock` and
+`/run/mount/utab`, and every system call that matters (`strace -ff`, normalized; run as
+root in the namespace, strace keeps a setuid program's privileges, so setuid runs are
+traced too). Each phase is also checked with `tools/mutate.py`: every mutant of the
+port's logic that makes an observable difference must fail a test.
 
 ## Roadmap
 
-1. **Groundwork and fusermount3:** the workspace and harness; `fusermount3`'s options,
-   `/etc/fuse.conf`, the mount (opening `/dev/fuse`, the checks on the mount point and on
-   the options, building the mount data, the old and new mount APIs), passing the
-   descriptor back over `_FUSE_COMMFD`, and unmounting (`-u`, `-z`, `-q`).
-2. **auto_unmount and mount.fuse3:** the monitor that unmounts when the file system
-   process goes away, and `mount.fuse3` (the `type#source` forms, `setuid=`,
-   `drop_privileges`, the options it passes on).
+1. **Groundwork and fusermount3 (done):** the workspace and harness; all of
+   `fusermount3`: its options, `/etc/fuse.conf`, the mount (opening `/dev/fuse`, the
+   checks on the mount point and on the options, building the mount data; 3.18.3 uses
+   only `mount(2)`), passing the descriptor back over `_FUSE_COMMFD`, unmounting (`-u`,
+   `-z`, `-q`), the `/etc/mtab` and utab bookkeeping, and the `auto_unmount` monitor
+   (moved here from phase 2: it's part of `fusermount.c`), tested with real libfuse file
+   systems too.
+2. **mount.fuse3:** the `type#source` forms, `setuid=`, `drop_privileges`, the options
+   it passes on.
 3. **Hostile input:** option injection (commas, newlines, `=` and unknown options), mount
    points that are symlinks, change under the program or sit in other users'
    directories, `mount_max`, file descriptors closed and limits low, hostile
