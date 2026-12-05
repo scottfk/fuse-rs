@@ -15,6 +15,11 @@ path = "src/lib.rs"
 name = "fusermount3"
 path = "src/bin/fusermount3.rs"
 
+# Installed as mount.fuse3.
+[[bin]]
+name = "mount_fuse3"
+path = "src/bin/mount_fuse3.rs"
+
 [dependencies]
 libc.workspace = true
 

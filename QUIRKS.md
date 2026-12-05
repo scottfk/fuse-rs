@@ -1,6 +1,7 @@
 # Upstream quirks, kept on purpose
 
-fuse-rs reproduces `fusermount3` and `mount.fuse3` from fuse **3.18.3** (with glibc), as
+fuse-rs reproduces `fusermount3` and `mount.fuse3` from fuse **3.18.3** (with glibc and,
+for `mount.fuse3`, libfuse), as
 Gentoo builds them, exactly, including behavior that looks like a bug. Each item here is
 marked `QUIRK` in the source. Fixing one is a deliberate, separate change (ideally
 upstream as well), not something to slip into the port.
@@ -45,3 +46,20 @@ None found so far is high.
 | low | Root's `-u` unmounts anything, FUSE or not. | `main` | `umount_root_tmpfs` |
 | low | When `/etc/mtab` is a file, a failure to open or lock `/etc/mtab.fuselock` is reported and the unmount goes ahead without the lock. | `Fm::unmount_fuse` | `mtab_lock_unwritable` |
 | low | If `setuid()` fails in the child forked to run `/bin/mount` or `/bin/umount`, the child returns into the caller's code and carries on as if it were the parent. (It runs with an effective uid of 0, so it can't fail in practice.) | `mount_util::run_helper` | |
+
+## mount.fuse3
+
+| Severity | Quirk | Where | Test |
+|---|---|---|---|
+| low | `setuid=<user>` for a user with no passwd entry fails with "Failed to setuid to <user>: Success": `getpwnam()` leaves errno at 0, and the message prints it anyway. | `main` | `mf_opt_setuid_unknown` |
+| low | `HOME=/root` is set for the file system only if `HOME` is unset *and* there's no `setuid=`; with `setuid=`, the program runs without `HOME`. | `main` | `mf_opt_home_*`, `mf_opt_setuid_home_unset` |
+| low | A source without `#` (and no type from `-t` or the program's name) is all type: the program is run without a source argument. | `main` | `mf_cli_type_only` |
+| low | `-o` as the last argument, unknown arguments and extra words are ignored without a message. | `main` | `mf_cli_o_missing`, `mf_cli_unknown_args` |
+| low | Options are split with `strtok()`, which skips empty ones, so the empty string in the list of options to drop can never match. `dev` and `suid` are added unless `nodev` or `nosuid` is given, even if they're there already (`dev,suid,dev,suid`). | `main` | `mf_opt_empty_pieces`, `mf_opt_dev_suid` |
+| low | "Failed to set securebits" has no colon before the error text. | `Mf::drop_and_lock_capabilities` | |
+
+`mount.fuse3` isn't meant to be setuid (Gentoo installs it 0755). If it were, any user
+could use `drop_privileges` to mount at a directory they can write to, as root would
+(`mf_user_setuid_installed`), since the capability check sees the capabilities that
+setuid root gives.
+

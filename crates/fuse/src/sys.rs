@@ -174,6 +174,99 @@ pub fn getpwuid_name(uid: uid_t) -> Option<Vec<u8>> {
     }
 }
 
+/// `getpwnam(name)`: the entry's uid and gid, or `None` (with errno as glibc left it).
+pub fn getpwnam_ids(name: &[u8]) -> Option<(uid_t, gid_t)> {
+    let n = cstring(name);
+    // SAFETY: n is a valid C string; getpwnam returns null or a pointer to a static
+    // entry, read at once.
+    unsafe {
+        let pw = libc::getpwnam(n.as_ptr());
+        if pw.is_null() { None } else { Some(((*pw).pw_uid, (*pw).pw_gid)) }
+    }
+}
+
+pub fn setgid(gid: gid_t) -> c_int {
+    // SAFETY: no preconditions.
+    unsafe { libc::setgid(gid) }
+}
+
+/// `setenv(name, value, overwrite)`.
+pub fn setenv(name: &str, value: &str, overwrite: bool) -> c_int {
+    let n = cstring(name.as_bytes());
+    let v = cstring(value.as_bytes());
+    // SAFETY: valid C strings; the program has a single thread.
+    unsafe { libc::setenv(n.as_ptr(), v.as_ptr(), c_int::from(overwrite)) }
+}
+
+// --- Capabilities ---
+
+/// `prctl(option, arg2)`, as C calls it with two arguments.
+pub fn prctl2(option: c_int, arg2: c_ulong) -> c_int {
+    // SAFETY: the options used take integer arguments only.
+    unsafe { libc::prctl(option, arg2) }
+}
+
+/// `prctl(option, arg2, 0, 0, 0)`.
+pub fn prctl5(option: c_int, arg2: c_ulong) -> c_int {
+    // SAFETY: the options used take integer arguments only.
+    unsafe { libc::prctl(option, arg2, 0 as c_ulong, 0 as c_ulong, 0 as c_ulong) }
+}
+
+#[repr(C)]
+struct CapHeader {
+    version: u32,
+    pid: c_int,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct CapData {
+    effective: u32,
+    permitted: u32,
+    inheritable: u32,
+}
+
+const LINUX_CAPABILITY_VERSION_3: u32 = 0x2008_0522;
+
+/// `syscall(SYS_capget, ...)` for this process: the effective set, or `Err(errno)`.
+pub fn capget_effective() -> Result<u64, c_int> {
+    let mut header = CapHeader { version: LINUX_CAPABILITY_VERSION_3, pid: 0 };
+    let mut data = [CapData::default(); 2];
+    // SAFETY: header and data are what capget(2) takes for version 3.
+    if unsafe { libc::syscall(libc::SYS_capget, &mut header, data.as_mut_ptr()) } == -1 {
+        return Err(errno());
+    }
+    Ok(u64::from(data[0].effective) | (u64::from(data[1].effective) << 32))
+}
+
+/// `syscall(SYS_capset, ...)`: the effective and permitted sets to `caps`, the
+/// inheritable set empty; `Err(errno)` on failure.
+pub fn capset(caps: u64) -> Result<(), c_int> {
+    let mut header = CapHeader { version: LINUX_CAPABILITY_VERSION_3, pid: 0 };
+    let mut data = [CapData::default(); 2];
+    data[0].effective = caps as u32;
+    data[0].permitted = caps as u32;
+    data[1].effective = (caps >> 32) as u32;
+    data[1].permitted = (caps >> 32) as u32;
+    // SAFETY: header and data are what capset(2) takes for version 3.
+    if unsafe { libc::syscall(libc::SYS_capset, &mut header, data.as_ptr()) } == -1 {
+        return Err(errno());
+    }
+    Ok(())
+}
+
+/// `fcntl(fd, F_GETFD)`.
+pub fn fcntl_getfd(fd: c_int) -> c_int {
+    // SAFETY: no preconditions.
+    unsafe { libc::fcntl(fd, libc::F_GETFD) }
+}
+
+/// `fcntl(fd, F_SETFD, flags)`.
+pub fn fcntl_setfd(fd: c_int, flags: c_int) -> c_int {
+    // SAFETY: no preconditions.
+    unsafe { libc::fcntl(fd, libc::F_SETFD, flags) }
+}
+
 // --- Files and directories ---
 
 pub fn umask(mask: mode_t) -> mode_t {
@@ -498,6 +591,18 @@ pub fn execle_noenv(path: &[u8], args: &[&[u8]]) {
     // SAFETY: argv and envp are NULL-terminated arrays of valid C strings. execle with
     // its arguments spread is execve with these arrays.
     unsafe { libc::execve(p.as_ptr(), argv.as_ptr(), envp.as_ptr()) };
+}
+
+/// `execl(path, args..., NULL)`: with the current environment; returns only if it
+/// fails.
+pub fn execl(path: &[u8], args: &[&[u8]]) {
+    let p = cstring(path);
+    let a: Vec<CString> = args.iter().map(|a| cstring(a)).collect();
+    let mut argv: Vec<*const c_char> = a.iter().map(|a| a.as_ptr()).collect();
+    argv.push(std::ptr::null());
+    // SAFETY: argv is a NULL-terminated array of valid C strings. execl with its
+    // arguments spread is execv with this array.
+    unsafe { libc::execv(p.as_ptr(), argv.as_ptr()) };
 }
 
 /// A signal set.

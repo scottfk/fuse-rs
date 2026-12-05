@@ -4,6 +4,7 @@
 # 20261204 - Created by Claude (claude.ai, Anthropic) - scottfk
 # 20261204 - Added --jobs: parallel workers on copies of the tree - Claude - scottfk
 # 20261204 - Fixed stale worker builds: copy without keeping modification times - Claude - scottfk
+# 20261205 - Run the mount.fuse3 suite too - Claude - scottfk
 #
 # Usage: tools/mutate.py [--list] [--only N,M,...] [--jobs N] FILE...
 #
@@ -82,7 +83,7 @@ def run_tests(root=ROOT):
     if b.returncode != 0:
         return 'build-fails'
     try:
-        t = subprocess.run(['cargo', 'test', '--release', '-q', '--test', 'diff_fusermount'], cwd=root, env=env,
+        t = subprocess.run(['cargo', 'test', '--release', '-q', '--test', 'diff_fusermount', '--test', 'diff_mount_fuse'], cwd=root, env=env,
                            capture_output=True, timeout=1800)
     except subprocess.TimeoutExpired:
         return 'killed(timeout)'
