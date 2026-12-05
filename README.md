@@ -29,13 +29,21 @@ point), so it is the part of libfuse where memory safety matters most.
 
 ## Status
 
-Phase 1 is done (2026-12-04): all of `fusermount3`. Mounting and unmounting as root
-and as a user, `/etc/fuse.conf`, every mount option, the checks on the mount point,
-descriptor passing over `_FUSE_COMMFD`, `auto_unmount` and `--auto-unmount`, and
-`/etc/mtab` and `/run/mount/utab` bookkeeping. It matches C in about 300 differential
-cases, system calls included, and real libfuse file systems mount, serve and unmount
-through it. `mount.fuse3` is next. The plan and its status live in the
-[roadmap](#roadmap) below, which is updated as each step lands.
+Both programs are ported (2026-12-05).
+
+- **`fusermount3` (phase 1):** mounting and unmounting as root and as a user,
+  `/etc/fuse.conf`, every mount option, the checks on the mount point, descriptor
+  passing over `_FUSE_COMMFD`, `auto_unmount` and `--auto-unmount`, and `/etc/mtab`
+  and `/run/mount/utab` bookkeeping.
+- **`mount.fuse3` (phase 2):** the `type#source` forms and `mount.fuse.<type>`
+  names, the options it drops and adds, `setuid=`, and `drop_privileges` (mounting
+  through libfuse's `fuse_open_channel()`, then dropping every capability and
+  locking the securebits).
+
+They match C in nearly 400 differential cases, system calls included, and real libfuse
+file systems mount, serve and unmount through both. Hostile input (phase 3) is next.
+The plan and its status live in the [roadmap](#roadmap) below, which is updated as each
+step lands.
 
 The reference is the `fuse-3.18.3` release tarball (Gentoo applies no source patches to
 it), built as `sys-fs/fuse-3.18.3` builds it
@@ -54,11 +62,12 @@ Upstream's code in scope is about 2,300 lines: `util/fusermount.c` with the part
 | Path | What |
 |---|---|
 | `crates/fuse/src/bin/fusermount3.rs` | `util/fusermount.c` |
+| `crates/fuse/src/bin/mount_fuse3.rs` | `util/mount.fuse.c`, installed as `mount.fuse3`; like C, it links `libfuse3.so.4` for `fuse_open_channel()` |
 | `crates/fuse/src/mount_util.rs` | `lib/mount_util.c`: the `/bin/mount` and `/bin/umount` bookkeeping, resolving the mount point, `fuseblk` support |
 | `crates/fuse/src/util.rs` | `lib/util.c`'s `libfuse_strtol()` |
 | `crates/fuse/src/out.rs` | messages, written through glibc's `stdout` and `stderr` (`fuse_log()` here only ever prints to stderr) |
 | `crates/fuse/src/sys.rs` | every call into C: glibc's own functions where C calls them (`getopt_long`, `getmntent`, `realpath`, `sscanf`, `fgets`...), mounting, `listmount`/`statmount`, `setfsuid`, descriptor passing |
-| `crates/fuse/tests/` | differential tests, the harness, and its helpers (`tools/fusedrv.c` stands in for libfuse; `tools/runas.c`) |
+| `crates/fuse/tests/` | differential tests, the harness, and its helpers (`tools/fusedrv.c` stands in for libfuse; `fixtures/fakefs` for the file system program `mount.fuse3` runs; `tools/runas.c`, `tools/secbits.c`) |
 | `contrib/gentoo/` | packaging (phase 4) |
 | `tools/` | the reference build, and `mutate.py` |
 
@@ -81,6 +90,11 @@ case says and run as root or as other users. FUSE mounts work in a user namespac
   under test is bound there, so they mount, serve, unmount, and with `auto_unmount`
   clean up after a killed file system, as on a real system.
 
+- `mount.fuse3`'s cases run it directly, with `fixtures/fakefs` as the file system
+  program: it prints its arguments, ids, capabilities, securebits, environment and
+  open descriptors. Its `libfuse` cases mount `hello` the two ways, as root and with
+  `drop_privileges` (with and without `setuid=`).
+
 Compared: the exit status, stdout, stderr, what came back over the socket, the mounts
 that appeared or went away, `/etc/mtab` (when it's a file), `/etc/mtab.fuselock` and
 `/run/mount/utab`, and every system call that matters (`strace -ff`, normalized; run as
@@ -97,8 +111,10 @@ port's logic that makes an observable difference must fail a test.
    `-z`, `-q`), the `/etc/mtab` and utab bookkeeping, and the `auto_unmount` monitor
    (moved here from phase 2: it's part of `fusermount.c`), tested with real libfuse file
    systems too.
-2. **mount.fuse3:** the `type#source` forms, `setuid=`, `drop_privileges`, the options
-   it passes on.
+2. **mount.fuse3 (done):** the `type#source` forms and `mount.fuse.<type>` names,
+   `setuid=`, `drop_privileges` (capabilities, the bounding set, securebits and
+   `no_new_privs`, tested in the sandbox, where root has them), and the options it
+   drops, adds and passes on, quoted for `/bin/sh`.
 3. **Hostile input:** option injection (commas, newlines, `=` and unknown options), mount
    points that are symlinks, change under the program or sit in other users'
    directories, `mount_max`, file descriptors closed and limits low, hostile

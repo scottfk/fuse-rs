@@ -1,0 +1,14 @@
+#!/bin/sh
+# fakefs - stands in for a FUSE file system program in the mount.fuse3 tests: prints how it was run
+#
+# 20261205 - Created by Claude (claude.ai, Anthropic) - scottfk
+# 20261205 - List descriptors by number, not by glob - Claude - scottfk
+for a in "$0" "$@"; do printf 'arg [%s]\n' "$a"; done
+grep -E '^(Uid|Gid|Groups|Cap(Inh|Prm|Eff|Bnd|Amb)|NoNewPrivs):' /proc/$$/status
+"${0%/fs}/bin/secbits"
+env | grep -v -e '^PWD=' -e '^SHLVL=' -e '^_=' | sort | sed 's/^/env /'
+# Fixed numbers, not a glob (whose own descriptor would be listed).
+for n in 0 1 2 3 4 5 6 7 8 9 10 255; do
+  [ -L /proc/$$/fd/$n ] && printf 'fd %s %s\n' $n "$(readlink /proc/$$/fd/$n)"
+done
+exit 0

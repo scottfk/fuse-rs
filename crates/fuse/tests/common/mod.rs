@@ -66,6 +66,7 @@ pub fn reference_binary(prog: &str) -> PathBuf {
 pub fn rust_binary(prog: &str) -> PathBuf {
     let p = match prog {
         "fusermount3" => env!("CARGO_BIN_EXE_fusermount3"),
+        "mount.fuse3" => env!("CARGO_BIN_EXE_mount_fuse3"),
         p => panic!("unknown program {p}"),
     };
     PathBuf::from(p)
@@ -97,7 +98,19 @@ pub fn runas() -> PathBuf {
     BUILT.get_or_init(|| build_tool("runas", "tests/tools/runas.c", &[])).clone()
 }
 
-/// tests/tools/fusedrv.c.
+/// `tests/tools/secbits.c`.
+pub fn secbits() -> PathBuf {
+    static BUILT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    BUILT.get_or_init(|| build_tool("secbits", "tests/tools/secbits.c", &[])).clone()
+}
+
+/// `tests/tools/dropbnd.c`.
+pub fn dropbnd() -> PathBuf {
+    static BUILT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    BUILT.get_or_init(|| build_tool("dropbnd", "tests/tools/dropbnd.c", &[])).clone()
+}
+
+/// `tests/tools/fusedrv.c`.
 pub fn fusedrv() -> PathBuf {
     static BUILT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     BUILT.get_or_init(|| build_tool("fusedrv", "tests/tools/fusedrv.c", &[])).clone()
@@ -130,7 +143,13 @@ pub struct User {
 #[derive(Debug, Clone)]
 pub struct Case {
     pub name: String,
+    /// `fusermount3` or `mount.fuse3`.
     pub prog: String,
+    /// The name it's installed (and run) as: `prog`, or for `mount.fuse3` a
+    /// `mount.fuse.<type>` name.
+    pub installed_as: String,
+    /// Run through `fusedrv` (`fusermount3`'s cases).
+    pub use_drv: bool,
     pub args: Vec<String>,
     /// `/etc` files that replace the fixtures (`None` removes one).
     pub etc: Vec<(String, Option<Vec<u8>>)>,
@@ -154,6 +173,8 @@ pub struct Case {
     pub pre: Vec<String>,
     /// Run without strace.
     pub no_trace: bool,
+    /// Capabilities (numbers) dropped from the bounding set first, through `dropbnd`.
+    pub drop_bounding: Vec<u32>,
     /// Run this command (as the case's user, without `fusedrv`) instead of the
     /// program; `@REF@` is the reference tree. For real libfuse file systems, which
     /// run `/usr/bin/fusermount3` themselves.
@@ -165,6 +186,8 @@ impl Case {
         Case {
             name: name.to_string(),
             prog: "fusermount3".into(),
+            installed_as: "fusermount3".into(),
+            use_drv: true,
             args: args.iter().map(|s| s.to_string()).collect(),
             etc: Vec::new(),
             setup: vec!["mkdir -p @T@/mnt".into()],
@@ -178,8 +201,36 @@ impl Case {
             files: Vec::new(),
             pre: Vec::new(),
             no_trace: false,
+            drop_bounding: Vec::new(),
             command: None,
         }
+    }
+
+    /// A `mount.fuse3` case: run directly (not through `fusedrv`), as root, with
+    /// `T/fs` (tests/fixtures/fakefs) to stand in for a file system program.
+    pub fn mount_fuse(name: &str, args: &[&str]) -> Case {
+        let mut c = Case::new(name, args);
+        c.prog = "mount.fuse3".into();
+        c.installed_as = "mount.fuse3".into();
+        c.use_drv = false;
+        // Copied in the sandbox: a file written by the test process may be open for
+        // writing in a parallel test's fork() for a moment, and exec fails with ETXTBSY.
+        c.files.push(("fs.in".into(), fixture("fakefs")));
+        c.setup.push("cp @T@/fs.in @T@/fs && chmod 755 @T@/fs".into());
+        // The shell finds the file system program, `fs` here, on PATH.
+        c.env("PATH=@T@:/usr/sbin:/usr/bin:/sbin:/bin")
+    }
+
+    /// Drop these capabilities from the bounding set before running.
+    pub fn drop_bounding(mut self, caps: &[u32]) -> Case {
+        self.drop_bounding = caps.to_vec();
+        self
+    }
+
+    /// Install the program as `name` (`mount.fuse.<type>`).
+    pub fn installed_as(mut self, name: &str) -> Case {
+        self.installed_as = name.to_string();
+        self
     }
 
     /// Run `cmd` (a libfuse file system) instead of the program, untraced.
@@ -471,7 +522,8 @@ pub fn q(s: &str) -> String {
 const TRACE: &str = "execve,open,openat,chdir,fchdir,getcwd,statfs,access,faccessat,faccessat2,newfstatat,\
 fstat,lstat,readlink,readlinkat,mount,umount2,setfsuid,setfsgid,setreuid,setuid,setresuid,setresgid,umask,\
 clone,clone3,wait4,sendmsg,recvfrom,close_range,listmount,statmount,dup2,dup3,fcntl,flock,setsid,\
-rt_sigprocmask,uname,close,socket,connect,mkdir,unlink,rename,exit_group";
+rt_sigprocmask,uname,close,socket,connect,mkdir,unlink,rename,exit_group,prctl,capget,capset,setgid,\
+setgroups";
 
 /// The pid-1 script.
 fn script(case: &Case, r: &Path) -> String {
@@ -502,12 +554,17 @@ for f in "$R"/hostetc/* "$R"/hostetc/.[!.]*; do
 done
 for f in passwd group fuse.conf; do rm -f "/etc/$f"; done
 (cd "$R/etc" && for f in *; do [ -f "$f" ] || continue; rm -f "/etc/$f" && cp "$f" "/etc/$f" && chmod 644 "/etc/$f" || exit 95; done) || exit 95
-mkdir -p "$R/x" && cp "$R/bin/{p}" "$R/x/{p}" && chown {o} "$R/x/{p}" && chmod {m} "$R/x/{p}" || exit 96
+mkdir -p "$R/x" && cp "$R/bin/{p}" "$R/x/{n}" && chown {o} "$R/x/{n}" && chmod {m} "$R/x/{n}" || exit 96
 cp "$R/bin/ref-{p}" "$R/x/ref-{p}" && chmod 4755 "$R/x/ref-{p}" || exit 96
-mount --bind "$R/x/{p}" /usr/bin/{p} || exit 97
-cd "$R"
+{bind}cd "$R"
 "#,
         p = case.prog,
+        n = case.installed_as,
+        bind = if case.prog == "fusermount3" {
+            "mount --bind \"$R/x/fusermount3\" /usr/bin/fusermount3 || exit 97\n"
+        } else {
+            ""
+        },
         o = case.owner,
         m = case.mode
     );
@@ -516,7 +573,8 @@ cd "$R"
         s.push('\n');
     }
     s.push_str("cat /proc/self/mountinfo >\"$R/out/mi.before\"\n");
-    let mut cmd = if case.command.is_some() {
+    s.push_str(": >\"$R/out/report\"\n");
+    let mut cmd = if case.command.is_some() || !case.use_drv {
         String::new()
     } else {
         format!(
@@ -524,6 +582,10 @@ cd "$R"
             case.drv.iter().map(|d| q(&at_t(d))).collect::<Vec<_>>().join(" ")
         )
     };
+    if !case.drop_bounding.is_empty() {
+        let caps: Vec<String> = case.drop_bounding.iter().map(|c| c.to_string()).collect();
+        cmd.push_str(&format!("\"$R/bin/dropbnd\" {} ", caps.join(",")));
+    }
     if !case.no_trace {
         cmd.push_str(&format!("/usr/bin/strace -ff -qq -y -s 4096 -e trace={TRACE} -o \"$R/out/st/t\" "));
     }
@@ -538,7 +600,7 @@ cd "$R"
     let pre: String = case.pre.iter().map(|p| format!("{p}; ")).collect();
     let (prog, args) = match &case.command {
         Some(c) => (q(&at_t(&c[0])), c[1..].iter().map(|a| q(&at_t(a))).collect::<Vec<_>>()),
-        None => (format!("\"$R/x/{}\"", case.prog), args),
+        None => (format!("\"$R/x/{}\"", case.installed_as), args),
     };
     s.push_str(&format!(
         r#"mkdir -p "$R/out/st"
@@ -680,8 +742,9 @@ fn normalize_numbers(s: &str) -> String {
 
 /// The strace logs (`out/st/t.<pid>`), a process at a time in pid order, each line
 /// prefixed with the process's index. A process that execs `/bin/mount` or
-/// `/bin/umount` is followed only to the exec, and the dynamic loader's calls (the
-/// C program and the port link different libraries) are dropped.
+/// `/bin/umount` is followed only to the exec, one that execs `/bin/sh` (`mount.fuse3`)
+/// too, and its descendants (which come after it) not at all; the dynamic loader's
+/// calls (the C program and the port link different libraries) are dropped.
 fn render_ops(t: &Path, root: &str) -> String {
     let Ok(dir) = std::fs::read_dir(t.join("out/st")) else { return String::new() };
     let mut logs: Vec<(u32, PathBuf)> = dir
@@ -692,9 +755,16 @@ fn render_ops(t: &Path, root: &str) -> String {
         })
         .collect();
     logs.sort();
-    let loader = |l: &str| l.contains("/etc/ld.so.") || (l.contains("/lib") && l.contains(".so"));
+    // (The reference mount.fuse3 has a RUNPATH of $ORIGIN/../lib, for libfuse in
+    // the build tree: the loader's search of it goes too.)
+    let loader = |l: &str| {
+        l.contains("/etc/ld.so.")
+            || (l.contains("/lib") && l.contains(".so"))
+            || l.contains("/../lib/")
+            || l.starts_with("readlinkat(AT_FDCWD</>, \"/proc/self/exe\"")
+    };
     let mut out = String::new();
-    for (i, (_, p)) in logs.iter().enumerate() {
+    'logs: for (i, (_, p)) in logs.iter().enumerate() {
         let text = String::from_utf8_lossy(&std::fs::read(p).unwrap_or_default()).to_string();
         for line in text.lines() {
             if loader(line) {
@@ -709,6 +779,9 @@ fn render_ops(t: &Path, root: &str) -> String {
             out.push_str(&format!("{i} {}\n", normalize_numbers(&line)));
             if line.starts_with("execve(\"/bin/mount\"") || line.starts_with("execve(\"/bin/umount\"") {
                 break;
+            }
+            if line.starts_with("execve(\"/bin/sh\"") {
+                break 'logs;
             }
         }
     }
@@ -737,6 +810,8 @@ pub fn run(case: &Case, label: &str, bin: &Path) -> Outcome {
     link(&reference_binary(&case.prog), &format!("bin/ref-{}", case.prog));
     link(&runas(), "bin/runas");
     link(&fusedrv(), "bin/fusedrv");
+    link(&secbits(), "bin/secbits");
+    link(&dropbnd(), "bin/dropbnd");
     let mut etc: Vec<(String, Vec<u8>)> = ETC_FILES.iter().map(|f| (f.to_string(), fixture(f))).collect();
     for (f, c) in &case.etc {
         etc.retain(|(g, _)| g != f);
