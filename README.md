@@ -29,7 +29,8 @@ point), so it is the part of libfuse where memory safety matters most.
 
 ## Status
 
-Both programs are ported, and tested against hostile input (2026-12-05).
+Both programs are ported, tested against hostile input, and packaged for Gentoo
+(2026-12-05). All four phases are done; installing on hydra is next.
 
 - **`fusermount3` (phase 1):** mounting and unmounting as root and as a user,
   `/etc/fuse.conf`, every mount option, the checks on the mount point, descriptor
@@ -39,15 +40,23 @@ Both programs are ported, and tested against hostile input (2026-12-05).
   names, the options it drops and adds, `setuid=`, and `drop_privileges` (mounting
   through libfuse's `fuse_open_channel()`, then dropping every capability and
   locking the securebits).
-
 - **Hostile input (phase 3):** about 120 more cases of what a local user can throw at
   the setuid `fusermount3`, and at `mount.fuse3`. They cover options smuggled past the
   checks, mount points that aren't what they seem, other users' mounts, closed
   descriptors, low limits, ignored signals, umasks, environments and argument vectors.
   Nothing got past C's checks or the port's, and both behave the same throughout.
+- **Packaging (phase 4):** `contrib/gentoo/sys-fs/fuse/fuse-3.18.3_p9999.ebuild`
+  builds sys-fs/fuse-3.18.3 as Gentoo does (libfuse3, headers, man pages) and
+  installs fuse-rs's `fusermount3` (setuid root with USE=suid) and `mount.fuse3` over
+  C's. Rehearsed on the test VM: C 3.18.3, then fuse-rs, then back to C from a
+  `quickpkg` binary package, with
+  [tools/vm-fusecheck.sh](tools/vm-fusecheck.sh) (libfuse's `hello` mounted as a
+  user, as root, through `mount.fuse3` with `setuid=` and `drop_privileges`,
+  `auto_unmount`, `allow_other` with and without `user_allow_other`) giving the same
+  output for both builds.
 
 They match C in about 500 differential cases, system calls included, and real libfuse
-file systems mount, serve and unmount through both. Packaging (phase 4) is next.
+file systems mount, serve and unmount through both.
 The plan and its status live in the [roadmap](#roadmap) below, which is updated as each
 step lands.
 
@@ -74,8 +83,8 @@ Upstream's code in scope is about 2,300 lines: `util/fusermount.c` with the part
 | `crates/fuse/src/out.rs` | messages, written through glibc's `stdout` and `stderr` (`fuse_log()` here only ever prints to stderr) |
 | `crates/fuse/src/sys.rs` | every call into C: glibc's own functions where C calls them (`getopt_long`, `getmntent`, `realpath`, `sscanf`, `fgets`...), mounting, `listmount`/`statmount`, `setfsuid`, descriptor passing |
 | `crates/fuse/tests/` | differential tests, the harness, and its helpers (`tools/fusedrv.c` stands in for libfuse; `fixtures/fakefs` for the file system program `mount.fuse3` runs; `tools/runas.c`, `secbits.c`, and the wrappers that set the program's `argv` (`argv0.c`), limits (`rlimit.c`), ignored signals (`sigign.c`) and bounding set (`dropbnd.c`) just before it starts) |
-| `contrib/gentoo/` | packaging (phase 4) |
-| `tools/` | the reference build, and `mutate.py` |
+| `contrib/gentoo/` | the ebuild, `sys-fs/fuse-3.18.3_p9999` |
+| `tools/` | the reference build, `mutate.py`, and `vm-fusecheck.sh` (the packaging rehearsal's check) |
 
 The programs start as C's do: `#![no_main]` with a C `main()`, without the Rust
 runtime's start-up, which would ignore SIGPIPE (passed on to `/bin/mount`, and changing
@@ -138,8 +147,9 @@ port's logic that makes an observable difference must fail a test.
    pinned with an `O_PATH|O_NOFOLLOW` descriptor that the checks and the mount both
    use (a directory through `fchdir()` and `.`, a regular file through
    `/proc/self/fd`), as in C.
-4. **Packaging:** a Gentoo ebuild that installs the two Rust helpers over C's and leaves
-   libfuse as C builds it, a rehearsal on the test VM, then hydra.
+4. **Packaging (done):** a Gentoo ebuild that installs the two Rust helpers over C's and
+   leaves libfuse as C builds it, and a rehearsal on the test VM. Then hydra (the
+   owner's call).
 
 Not planned: libfuse (`libfuse3.so`), CUSE, and fuse 2 (`sys-fs/fuse:0` and its
 `fusermount`).
