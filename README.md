@@ -29,7 +29,7 @@ point), so it is the part of libfuse where memory safety matters most.
 
 ## Status
 
-Both programs are ported (2026-12-05).
+Both programs are ported, and tested against hostile input (2026-12-05).
 
 - **`fusermount3` (phase 1):** mounting and unmounting as root and as a user,
   `/etc/fuse.conf`, every mount option, the checks on the mount point, descriptor
@@ -40,8 +40,14 @@ Both programs are ported (2026-12-05).
   through libfuse's `fuse_open_channel()`, then dropping every capability and
   locking the securebits).
 
-They match C in nearly 400 differential cases, system calls included, and real libfuse
-file systems mount, serve and unmount through both. Hostile input (phase 3) is next.
+- **Hostile input (phase 3):** about 120 more cases of what a local user can throw at
+  the setuid `fusermount3`, and at `mount.fuse3`. They cover options smuggled past the
+  checks, mount points that aren't what they seem, other users' mounts, closed
+  descriptors, low limits, ignored signals, umasks, environments and argument vectors.
+  Nothing got past C's checks or the port's, and both behave the same throughout.
+
+They match C in about 500 differential cases, system calls included, and real libfuse
+file systems mount, serve and unmount through both. Packaging (phase 4) is next.
 The plan and its status live in the [roadmap](#roadmap) below, which is updated as each
 step lands.
 
@@ -67,7 +73,7 @@ Upstream's code in scope is about 2,300 lines: `util/fusermount.c` with the part
 | `crates/fuse/src/util.rs` | `lib/util.c`'s `libfuse_strtol()` |
 | `crates/fuse/src/out.rs` | messages, written through glibc's `stdout` and `stderr` (`fuse_log()` here only ever prints to stderr) |
 | `crates/fuse/src/sys.rs` | every call into C: glibc's own functions where C calls them (`getopt_long`, `getmntent`, `realpath`, `sscanf`, `fgets`...), mounting, `listmount`/`statmount`, `setfsuid`, descriptor passing |
-| `crates/fuse/tests/` | differential tests, the harness, and its helpers (`tools/fusedrv.c` stands in for libfuse; `fixtures/fakefs` for the file system program `mount.fuse3` runs; `tools/runas.c`, `tools/secbits.c`) |
+| `crates/fuse/tests/` | differential tests, the harness, and its helpers (`tools/fusedrv.c` stands in for libfuse; `fixtures/fakefs` for the file system program `mount.fuse3` runs; `tools/runas.c`, `secbits.c`, and the wrappers that set the program's `argv` (`argv0.c`), limits (`rlimit.c`), ignored signals (`sigign.c`) and bounding set (`dropbnd.c`) just before it starts) |
 | `contrib/gentoo/` | packaging (phase 4) |
 | `tools/` | the reference build, and `mutate.py` |
 
@@ -115,10 +121,23 @@ port's logic that makes an observable difference must fail a test.
    `setuid=`, `drop_privileges` (capabilities, the bounding set, securebits and
    `no_new_privs`, tested in the sandbox, where root has them), and the options it
    drops, adds and passes on, quoted for `/bin/sh`.
-3. **Hostile input:** option injection (commas, newlines, `=` and unknown options), mount
-   points that are symlinks, change under the program or sit in other users'
-   directories, `mount_max`, file descriptors closed and limits low, hostile
-   environments, and `/etc/mtab` as a file.
+3. **Hostile input (done):** `tests/diff_hostile.rs`, on top of what phases 1 and 2
+   cover (`mount_max`, `/etc/fuse.conf`, `_FUSE_COMMFD`, `/etc/mtab` as a file):
+   - option injection: reserved options, escaped commas, newlines, `=` on flags;
+   - mount points in other users' directories, behind symlinks and `/proc/self`,
+     unwritable, device nodes, past `PATH_MAX`, or relative to a deleted working
+     directory;
+   - other users' mounts through every spelling of their path;
+   - descriptors 0-2 closed, `RLIMIT_NOFILE`, `RLIMIT_NPROC` and `RLIMIT_FSIZE`,
+     SIGPIPE and SIGCHLD ignored, umasks;
+   - `LD_*`, `GLIBC_TUNABLES`, `LIBMOUNT_*`, locales, `PATH`, `POSIXLY_CORRECT`;
+   - empty and odd `argv`, and `mount.fuse3`'s shell (`BASH_ENV`, `IFS`, quotes).
+
+   A change under the program between its checks and the mount is
+   covered by design rather than by a test: for a user, the mount point is
+   pinned with an `O_PATH|O_NOFOLLOW` descriptor that the checks and the mount both
+   use (a directory through `fchdir()` and `.`, a regular file through
+   `/proc/self/fd`), as in C.
 4. **Packaging:** a Gentoo ebuild that installs the two Rust helpers over C's and leaves
    libfuse as C builds it, a rehearsal on the test VM, then hydra.
 

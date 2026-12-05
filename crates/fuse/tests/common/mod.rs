@@ -104,6 +104,24 @@ pub fn secbits() -> PathBuf {
     BUILT.get_or_init(|| build_tool("secbits", "tests/tools/secbits.c", &[])).clone()
 }
 
+/// `tests/tools/argv0.c`.
+pub fn argv0() -> PathBuf {
+    static BUILT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    BUILT.get_or_init(|| build_tool("argv0", "tests/tools/argv0.c", &[])).clone()
+}
+
+/// `tests/tools/sigign.c`.
+pub fn sigign() -> PathBuf {
+    static BUILT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    BUILT.get_or_init(|| build_tool("sigign", "tests/tools/sigign.c", &[])).clone()
+}
+
+/// `tests/tools/rlimit.c`.
+pub fn rlimit() -> PathBuf {
+    static BUILT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    BUILT.get_or_init(|| build_tool("rlimit", "tests/tools/rlimit.c", &[])).clone()
+}
+
 /// `tests/tools/dropbnd.c`.
 pub fn dropbnd() -> PathBuf {
     static BUILT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
@@ -173,6 +191,14 @@ pub struct Case {
     pub pre: Vec<String>,
     /// Run without strace.
     pub no_trace: bool,
+    /// Signals ignored just before the program, through `sigign`.
+    pub sig_ignore: Vec<i32>,
+    /// Resource limits set just before the program (`nofile=5,fsize=0`), through
+    /// `rlimit`, so they don't apply to the tools around it.
+    pub rlimits: Option<String>,
+    /// Run the program with this `argv[0]` (`--none`: with an empty `argv`), through
+    /// `argv0`.
+    pub argv0: Option<String>,
     /// Capabilities (numbers) dropped from the bounding set first, through `dropbnd`.
     pub drop_bounding: Vec<u32>,
     /// Run this command (as the case's user, without `fusedrv`) instead of the
@@ -202,6 +228,9 @@ impl Case {
             pre: Vec::new(),
             no_trace: false,
             drop_bounding: Vec::new(),
+            argv0: None,
+            rlimits: None,
+            sig_ignore: Vec::new(),
             command: None,
         }
     }
@@ -219,6 +248,24 @@ impl Case {
         c.setup.push("cp @T@/fs.in @T@/fs && chmod 755 @T@/fs".into());
         // The shell finds the file system program, `fs` here, on PATH.
         c.env("PATH=@T@:/usr/sbin:/usr/bin:/sbin:/bin")
+    }
+
+    /// Ignore these signals just before the program.
+    pub fn sig_ignore(mut self, sigs: &[i32]) -> Case {
+        self.sig_ignore = sigs.to_vec();
+        self
+    }
+
+    /// Limit resources just before the program (`nofile=5,fsize=0`).
+    pub fn rlimit(mut self, limits: &str) -> Case {
+        self.rlimits = Some(limits.to_string());
+        self
+    }
+
+    /// Run with this `argv[0]`, or `--none` for an empty `argv`.
+    pub fn argv0(mut self, name: &str) -> Case {
+        self.argv0 = Some(name.to_string());
+        self
     }
 
     /// Drop these capabilities from the bounding set before running.
@@ -597,7 +644,17 @@ cp "$R/bin/ref-{p}" "$R/x/ref-{p}" && chmod 4755 "$R/x/ref-{p}" || exit 96
         };
         cmd.push_str(&format!("\"$R/bin/runas\" {} {} {} ", u.uid, u.gid, groups));
     }
-    let pre: String = case.pre.iter().map(|p| format!("{p}; ")).collect();
+    if !case.sig_ignore.is_empty() {
+        let s: Vec<String> = case.sig_ignore.iter().map(|n| n.to_string()).collect();
+        cmd.push_str(&format!("\"$R/bin/sigign\" {} ", s.join(",")));
+    }
+    if let Some(l) = &case.rlimits {
+        cmd.push_str(&format!("\"$R/bin/rlimit\" {} ", q(l)));
+    }
+    if let Some(a) = &case.argv0 {
+        cmd.push_str(&format!("\"$R/bin/argv0\" {} ", q(&at_t(a))));
+    }
+    let pre: String = case.pre.iter().map(|p| format!("{}; ", at_t(p))).collect();
     let (prog, args) = match &case.command {
         Some(c) => (q(&at_t(&c[0])), c[1..].iter().map(|a| q(&at_t(a))).collect::<Vec<_>>()),
         None => (format!("\"$R/x/{}\"", case.installed_as), args),
@@ -812,6 +869,9 @@ pub fn run(case: &Case, label: &str, bin: &Path) -> Outcome {
     link(&fusedrv(), "bin/fusedrv");
     link(&secbits(), "bin/secbits");
     link(&dropbnd(), "bin/dropbnd");
+    link(&argv0(), "bin/argv0");
+    link(&rlimit(), "bin/rlimit");
+    link(&sigign(), "bin/sigign");
     let mut etc: Vec<(String, Vec<u8>)> = ETC_FILES.iter().map(|f| (f.to_string(), fixture(f))).collect();
     for (f, c) in &case.etc {
         etc.retain(|(g, _)| g != f);
