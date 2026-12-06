@@ -30,7 +30,8 @@ point), so it is the part of libfuse where memory safety matters most.
 ## Status
 
 Both programs are ported, tested against hostile input, and packaged for Gentoo
-(2026-12-05). All four phases are done; installing on hydra is next.
+(2026-12-05). All four phases are done, and hydra has run both since 2026-12-06 (see
+[How hydra uses it](#how-hydra-uses-it)).
 
 - **`fusermount3` (phase 1):** mounting and unmounting as root and as a user,
   `/etc/fuse.conf`, every mount option, the checks on the mount point, descriptor
@@ -59,6 +60,14 @@ They match C in about 500 differential cases, system calls included, and real li
 file systems mount, serve and unmount through both.
 The plan and its status live in the [roadmap](#roadmap) below, which is updated as each
 step lands.
+
+### How hydra uses it
+
+Since 2026-12-06, hydra runs `sys-fs/fuse-3.18.3_p9999`: the Rust `fusermount3`
+(setuid root) and `mount.fuse3` over C's libfuse, alongside hydra's other ports.
+`/etc/fuse.conf` sets nothing, so `allow_other` stays root's. Every FUSE mount a user
+makes goes through `fusermount3`: on hydra that is the desktop's document portal
+(`xdg-document-portal`, at `/run/user/1000/doc`) at every login, and an rclone mount.
 
 The reference is the `fuse-3.18.3` release tarball (Gentoo applies no source patches to
 it), built as `sys-fs/fuse-3.18.3` builds it
@@ -148,8 +157,8 @@ port's logic that makes an observable difference must fail a test.
    use (a directory through `fchdir()` and `.`, a regular file through
    `/proc/self/fd`), as in C.
 4. **Packaging (done):** a Gentoo ebuild that installs the two Rust helpers over C's and
-   leaves libfuse as C builds it, and a rehearsal on the test VM. Then hydra (the
-   owner's call).
+   leaves libfuse as C builds it, and a rehearsal on the test VM. On hydra since
+   2026-12-06.
 
 Not planned: libfuse (`libfuse3.so`), CUSE, and fuse 2 (`sys-fs/fuse:0` and its
 `fusermount`).
