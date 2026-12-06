@@ -67,8 +67,7 @@ Since 2026-12-06, hydra runs `sys-fs/fuse-3.18.3_p9999`: the Rust `fusermount3`
 (setuid root) and `mount.fuse3` over C's libfuse, alongside hydra's other ports.
 `/etc/fuse.conf` sets nothing, so `allow_other` stays root's. Every FUSE mount a user
 makes goes through `fusermount3`: on hydra that is the desktop's document portal
-(`xdg-document-portal`, at `/run/user/1000/doc`) at every login, and an rclone mount of
-a Google Drive in the owner's home directory.
+(`xdg-document-portal`, at `/run/user/1000/doc`) at every login, and an rclone mount.
 
 The reference is the `fuse-3.18.3` release tarball (Gentoo applies no source patches to
 it), built as `sys-fs/fuse-3.18.3` builds it
