@@ -1,15 +1,17 @@
 # Copyright 1999-2026 Gentoo Authors
 # Distributed under the terms of the GNU General Public License v2
 # 20261205 - Created by Claude (claude.ai, Anthropic) - scottfk
+# 20261208 - Pin by masking sys-fs/fuse:3::gentoo instead of a version - Claude - scottfk
 
 # sys-fs/fuse 3.18.3 with its two helpers, fusermount3 (setuid root with
 # USE=suid) and mount.fuse3, replaced by fuse-rs's (a strict-compatibility Rust
 # port, built live from git).  libfuse3 itself, its headers, pkg-config file and
 # man pages are sys-fs/fuse-3.18.3, built and installed as that ebuild does it;
 # the Rust mount.fuse3 links it, as C's does.  The known differences from C are
-# in /usr/share/doc/${PF}/fuse-rs/{QUIRKS,SECURITY}.md.  fuse-rs ports 3.18.3
-# only; pin it with a package.mask of >sys-fs/fuse-3.18.3_p9999:3.  To go back
-# to C: emerge -1 =sys-fs/fuse-3.18.3, or from a binary package made with
+# in /usr/share/doc/${PF}/fuse-rs/{QUIRKS,SECURITY}.md.  Keep Gentoo's
+# builds out with a package.mask of sys-fs/fuse:3::gentoo (slot 3 only, so
+# fuse 2 stays installable).  To go back to C, remove that mask, then
+# emerge -1 =sys-fs/fuse-3.18.3, or from a binary package made with
 # quickpkg: emerge -1K --getbinpkg=n =sys-fs/fuse-3.18.3 (a quickpkg is
 # unsigned: with FEATURES=binpkg-request-signature, add
 # FEATURES=-binpkg-request-signature for this emerge).
@@ -134,7 +136,8 @@ multilib_src_install_all() {
 pkg_postinst() {
 	elog "fusermount3 and mount.fuse3 are now fuse-rs's. Their known differences"
 	elog "from C are in ${EROOT}/usr/share/doc/${PF}/fuse-rs/{QUIRKS,SECURITY}.md*."
-	elog "To go back, emerge the C release: emerge -1 =sys-fs/fuse-3.18.3"
+	elog "To go back, remove any package.mask of sys-fs/fuse:3::gentoo and"
+	elog "emerge the C release: emerge -1 =sys-fs/fuse-3.18.3"
 	elog "(or emerge -1K --getbinpkg=n =sys-fs/fuse-3.18.3 from a quickpkg,"
 	elog "with FEATURES=-binpkg-request-signature if binary packages must be signed)."
 }
